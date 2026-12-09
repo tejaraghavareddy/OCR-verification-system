@@ -18,12 +18,13 @@ It also has a special **attendance mode** where the camera opens automatically a
 4. [How to use it — the visual app](#how-to-use-it--the-visual-app)
 5. [How to use it — typed commands](#how-to-use-it--typed-commands)
 6. [Live attendance mode (camera opens automatically)](#live-attendance-mode-camera-opens-automatically)
-7. [How the check works (in simple words)](#how-the-check-works-in-simple-words)
-8. [The results explained](#the-results-explained)
-9. [Where your data is saved](#where-your-data-is-saved)
-10. [Offline vs online — how to make it work both ways](#offline-vs-online--how-to-make-it-work-both-ways)
-11. [Things to keep in mind](#things-to-keep-in-mind)
-12. [Quick cheat sheet](#quick-cheat-sheet)
+7. [QR code check (student data)](#qr-code-check-student-data)
+8. [How the check works (in simple words)](#how-the-check-works-in-simple-words)
+9. [The results explained](#the-results-explained)
+10. [Where your data is saved](#where-your-data-is-saved)
+11. [Offline vs online — how to make it work both ways](#offline-vs-online--how-to-make-it-work-both-ways)
+12. [Things to keep in mind](#things-to-keep-in-mind)
+13. [Quick cheat sheet](#quick-cheat-sheet)
 
 ---
 
@@ -276,6 +277,52 @@ By default, everything is saved in a folder called `.idverify` in your user home
 ```
 python main.py attend --home C:\my-idverify-data
 ```
+
+---
+
+## QR code check (student data)
+
+A student card often has a QR code. The QR code holds the student data: the ID
+number, and often the name and the dates. The app reads that QR code on this
+machine and checks the data against your saved student records.
+
+### In the visual app
+
+1. Open the app: `python main.py`
+2. Click the **QR check** tab.
+3. Click **Camera** to take a photo of the QR code, or **File** to pick a photo.
+4. Optional: add the ID card in the second box. The app then also compares the
+   QR data with the fields printed on the card.
+5. Click **CHECK QR**.
+
+### With a typed command
+
+```
+python main.py qr --image qr-photo.png
+python main.py qr --image qr-photo.png --card card.png
+python main.py qr --camera 0
+```
+
+### What the QR code can hold
+
+The app understands these shapes:
+
+| Shape | Example |
+| --- | --- |
+| JSON | `{"id_number": "S-1001", "full_name": "Asha Rao"}` |
+| Link with data | `https://school.example/id?id_number=S-1001&name=Asha+Rao` |
+| Key and value | `id_number=S-1001; name=Asha Rao` |
+| ID number only | `S-1001` |
+
+### The result
+
+| Result | Meaning |
+| --- | --- |
+| VERIFIED | The QR data matches the saved student record. |
+| REJECTED | A field does not match, the card expired, or no QR code was found. |
+| NEEDS REVIEW | The ID number is not in your saved records. |
+
+Every QR check is saved in the local history with the source `QR`.
 
 ---
 

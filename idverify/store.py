@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS verifications (
     card_expired      INTEGER,
     reasons           TEXT,
     warnings          TEXT,
+    source            TEXT    DEFAULT 'face',
     person_id         INTEGER REFERENCES persons(id) ON DELETE SET NULL
 );
 
@@ -130,6 +131,7 @@ class VerificationLog:
     card_expired: Optional[bool]
     reasons: list[str] = dc_field(default_factory=list)
     warnings: list[str] = dc_field(default_factory=list)
+    source: str = "face"
     row_id: Optional[int] = None
 
 
@@ -157,7 +159,19 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns that older databases do not have yet."""
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(verifications)")
+        }
+        if "source" not in columns:
+            self._conn.execute(
+                "ALTER TABLE verifications ADD COLUMN source TEXT DEFAULT 'face'"
+            )
 
     # -- persons --------------------------------------------------------
     def get_person(self, id_number: str) -> Optional[Person]:
@@ -240,8 +254,8 @@ class Store:
                 """
                 INSERT INTO verifications (created_at, result, id_number, full_name, enrolled,
                                            live_vs_card, live_vs_enrolled, card_expired,
-                                           reasons, warnings, person_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                                           reasons, warnings, source, person_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 """,
                 (
                     entry.created_at, entry.result, entry.id_number, entry.full_name,
@@ -250,6 +264,7 @@ class Store:
                     None if entry.live_vs_enrolled is None else round(float(entry.live_vs_enrolled), 6),
                     None if entry.card_expired is None else int(entry.card_expired),
                     json.dumps(entry.reasons), json.dumps(entry.warnings),
+                    entry.source or "face",
                 ),
             )
             self._conn.commit()
@@ -276,6 +291,7 @@ class Store:
                     card_expired=bool(row["card_expired"]) if row["card_expired"] is not None else None,
                     reasons=_loads(row["reasons"]),
                     warnings=_loads(row["warnings"]),
+                    source=(row["source"] or "face"),
                 )
             )
         return out

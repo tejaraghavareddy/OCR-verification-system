@@ -646,8 +646,162 @@ class RecordsTab(ttk.Frame):
         )
 
 
+class QRTab(ttk.Frame):
+    """Read a QR code and check the student data it carries."""
+
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, padding=10)
+        self.app = app
+
+        intro = ttk.Label(
+            self,
+            text=(
+                "1. Add a photo of the QR code (camera snapshot or file).\n"
+                "2. Optionally add the ID card to cross-check the printed fields.\n"
+                "3. Press CHECK QR.\n\n"
+                "The QR code is read on this machine. Its student ID, name and\n"
+                "dates are compared with the local student records and, when a\n"
+                "card is added, with the fields printed on the card."
+            ),
+            justify="left",
+            foreground="#333",
+            font=("", 10),
+            padding=(0, 0, 0, 10),
+        )
+        intro.pack(fill="x")
+
+        inputs = ttk.Frame(self)
+        inputs.pack(side="left", fill="y", padx=(0, 12))
+        self.qr = CapturePanel(inputs, "1 - QR code", app)
+        self.qr.pack(fill="x")
+        self.card = CapturePanel(inputs, "2 - ID card (optional)", app)
+        self.card.pack(fill="x", pady=(10, 0))
+
+        action = ttk.Frame(inputs)
+        action.pack(fill="x", pady=(12, 0))
+        ttk.Button(action, text="CHECK QR", command=self.start).pack(
+            fill="x", ipady=7
+        )
+        ttk.Button(action, text="Clear", command=self.clear).pack(
+            fill="x", padx=(6, 0), ipady=7
+        )
+
+        self.result = ttk.Frame(self, padding=(6, 0))
+        self.result.pack(side="right", fill="both", expand=True)
+        self._build_empty()
+
+    def _build_empty(self) -> None:
+        for child in self.result.winfo_children():
+            child.destroy()
+        ttk.Label(
+            self.result,
+            text="QR result will appear here.",
+            foreground="#555",
+            font=("", 11),
+        ).pack(anchor="w", pady=(0, 8))
+        ttk.Label(
+            self.result,
+            text=(
+                "VERIFIED means the QR data matched the local record.\n"
+                "REJECTED means a field did not match or the card expired.\n"
+                "NEEDS REVIEW means the ID number is not in the local records."
+            ),
+            foreground="#777",
+            justify="left",
+        ).pack(anchor="w")
+
+    def clear(self) -> None:
+        self.qr.clear()
+        self.card.clear()
+        self._build_empty()
+
+    def start(self) -> None:
+        if not self.qr.ready:
+            self.app.prestyle_messagebox(
+                "QR check", "Add a photo of the QR code first."
+            )
+            return
+        qr_image = self.qr.image
+        card_image = self.card.image if self.card.ready else None
+        self.app.run_async(
+            lambda: self.app.system().verify_qr(qr_image, card_image),
+            self.show,
+            busy_msg="Reading QR code...",
+        )
+
+    def show(self, result: Any, error: Optional[BaseException]) -> None:
+        if error:
+            self.app.prestyle_messagebox("QR check", str(error))
+            return
+        for child in self.result.winfo_children():
+            child.destroy()
+
+        fg, bg = VERDICT_COLORS.get(result.verdict, ("#333", "#eee"))
+        banner = tk.Frame(self.result, bg=bg, padx=16, pady=12)
+        banner.pack(fill="x")
+        tk.Label(
+            banner,
+            text=VERDICT_LABELS.get(result.verdict, result.verdict),
+            bg=bg,
+            fg=fg,
+            font=("", 22, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            banner, text=result.basis, bg=bg, fg=fg, font=("", 10)
+        ).pack(anchor="w")
+
+        fields = ttk.Frame(self.result, padding=(0, 14))
+        fields.pack(fill="x")
+        payload = result.payload
+        rows = [
+            ("QR ID number", payload.label("id_number") if payload else "-"),
+            ("QR name", payload.label("full_name") if payload else "-"),
+            (
+                "QR date of birth",
+                payload.label("date_of_birth") if payload else "-",
+            ),
+            (
+                "QR date of expiry",
+                payload.label("date_of_expiry") if payload else "-",
+            ),
+            (
+                "Record name",
+                result.person.display_name if result.person else "not enrolled",
+            ),
+            (
+                "Record date of birth",
+                (result.person.date_of_birth or "-") if result.person else "-",
+            ),
+            ("Matched fields", ", ".join(result.matched) or "none"),
+        ]
+        if result.card_fields is not None:
+            rows.append(
+                ("Card ID number", result.card_fields.label("id_number"))
+            )
+            rows.append(("Card name", result.card_fields.label("full_name")))
+        for index, (label, value) in enumerate(rows):
+            ttk.Label(fields, text=label, foreground="#666").grid(
+                row=index, column=0, sticky="w", pady=1
+            )
+            ttk.Label(fields, text=value, font=("", 11, "bold")).grid(
+                row=index, column=1, sticky="w", padx=(18, 0), pady=1
+            )
+        fields.columnconfigure(1, weight=1)
+
+        notes = tk.Text(
+            self.result, height=8, wrap="word", relief="flat", bg="#f7f7f7"
+        )
+        notes.pack(fill="both", expand=True)
+        for reason in result.reasons:
+            notes.insert("end", f"• {reason}\n")
+        for warning in result.warnings:
+            notes.insert("end", f"! {warning}\n", "warn")
+        notes.tag_configure("warn", foreground="#8a5a00")
+        notes.configure(state="disabled")
+
+
 class HistoryTab(ttk.Frame):
-    COLUMNS = ("when", "result", "id_number", "name", "card", "record")
+    COLUMNS = ("when", "result", "id_number", "name", "source", "card", "record")
 
     def __init__(self, master, app: "App") -> None:
         super().__init__(master, padding=10)
@@ -667,6 +821,7 @@ class HistoryTab(ttk.Frame):
             "result": ("Result", 110),
             "id_number": ("ID number", 150),
             "name": ("Name", 170),
+            "source": ("Source", 70),
             "card": ("Card", 70),
             "record": ("Record", 80),
         }
@@ -700,6 +855,7 @@ class HistoryTab(ttk.Frame):
                     entry.result,
                     entry.id_number or "-",
                     entry.full_name or "-",
+                    (entry.source or "face").upper(),
                     _score(entry.live_vs_card),
                     _score(entry.live_vs_enrolled),
                 ),
@@ -780,10 +936,12 @@ class App(tk.Tk):
         notebook.pack(fill="both", expand=True, padx=6, pady=(4, 0))
         self.verify_tab = VerifyTab(notebook, self)
         self.enroll_tab = EnrollTab(notebook, self)
+        self.qr_tab = QRTab(notebook, self)
         self.records_tab = RecordsTab(notebook, self)
         self.history_tab = HistoryTab(notebook, self)
         notebook.add(self.verify_tab, text="  Verify  ")
         notebook.add(self.enroll_tab, text="  Enroll  ")
+        notebook.add(self.qr_tab, text="  QR check  ")
         notebook.add(self.records_tab, text="  Records  ")
         notebook.add(self.history_tab, text="  History  ")
         self.notebook = notebook

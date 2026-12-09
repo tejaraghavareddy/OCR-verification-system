@@ -6,6 +6,9 @@
     python main.py enroll --card card.jpg --face selfie.jpg
     python main.py verify --card card.jpg --face selfie.jpg
     python main.py verify --card card.jpg --camera 0
+    python main.py qr --image qr.png
+    python main.py qr --image qr.png --card card.jpg
+    python main.py qr --camera 0
     python main.py history
     python main.py list
     python main.py forget --id <ID_NUMBER>

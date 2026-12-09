@@ -25,6 +25,7 @@ import numpy as np
 from . import config
 from .face import FaceEmbedding, FaceEngine, FaceError
 from .idcard import CardFields, CardReader, CardScan, is_expired
+from .qrcode import QRPayload, decode_qr, parse_payload, same_id, same_name
 from .store import Person, Store, VerificationLog
 from .util import load_image, now_iso, save_image
 
@@ -105,6 +106,44 @@ class VerificationResult:
             "live_vs_enrolled": self.live_vs_enrolled,
             "enrolled": self.enrolled,
             "card_expired": self.card_expired,
+            "reasons": self.reasons,
+            "warnings": self.warnings,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass
+class QRVerificationResult:
+    """Outcome of checking the student data carried by a QR code."""
+
+    verdict: str
+    payload: Optional[QRPayload] = None
+    person: Optional[Person] = None
+    reasons: list[str] = dc_field(default_factory=list)
+    warnings: list[str] = dc_field(default_factory=list)
+    card_fields: Optional[CardFields] = None
+    card_expired: Optional[bool] = None
+    matched: list[str] = dc_field(default_factory=list)
+    created_at: str = ""
+    elapsed: float = 0.0
+
+    @property
+    def basis(self) -> str:
+        if self.card_fields is not None:
+            return "QR code + ID card + local record"
+        return "QR code + local record"
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict == VERIFIED
+
+    def as_dict(self) -> dict:
+        return {
+            "verdict": self.verdict,
+            "qr": self.payload.as_dict() if self.payload else None,
+            "id_number": self.payload.id_number if self.payload else None,
+            "full_name": self.payload.full_name if self.payload else None,
+            "matched": self.matched,
             "reasons": self.reasons,
             "warnings": self.warnings,
             "created_at": self.created_at,
@@ -338,6 +377,178 @@ class IdentitySystem:
             )
         )
         return result
+
+    # ------------------------------------------------------------------ #
+    # QR code check
+    # ------------------------------------------------------------------ #
+    def verify_qr(self, qr_image, card_image=None) -> QRVerificationResult:
+        """Read a QR code and check its student data against the local record.
+
+        ``card_image`` is optional. When it is given, the QR data is also
+        compared with the fields printed on the card.
+        """
+        started = time.time()
+        created_at = now_iso()
+        reasons: list[str] = []
+        warnings: list[str] = []
+        matched: list[str] = []
+        verdict = REJECTED
+        payload: Optional[QRPayload] = None
+        person: Optional[Person] = None
+        card_fields: Optional[CardFields] = None
+        card_expired: Optional[bool] = None
+
+        try:
+            codes = decode_qr(qr_image)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Could not read the QR image: {exc}") from exc
+
+        if not codes:
+            reasons.append("No QR code found in the image.")
+        else:
+            if len(codes) > 1:
+                warnings.append(
+                    f"{len(codes)} QR codes found; the first one was used."
+                )
+            payload = parse_payload(codes[0])
+            reasons.append(f"QR payload: {payload.raw[:160]}")
+            if not payload.id_number:
+                reasons.append("The QR code does not contain a student ID number.")
+            else:
+                person = self.store.get_person(payload.id_number)
+                if person is None:
+                    verdict = REVIEW
+                    reasons.append(
+                        f"ID number {payload.id_number} is not in the local "
+                        "student records, so the QR data could not be confirmed."
+                    )
+                else:
+                    verdict = self._qr_verdict(
+                        payload, person, reasons, warnings, matched
+                    )
+
+        if card_image is not None:
+            scan = self.reader.scan(card_image)
+            card_fields = scan.fields
+            warnings.extend(scan.warnings)
+            card_expired = is_expired(card_fields.date_of_expiry)
+            if card_expired:
+                verdict = REJECTED
+                reasons.append(f"Card expired on {card_fields.date_of_expiry}.")
+            if payload is not None and payload.id_number:
+                id_match = same_id(payload.id_number, card_fields.id_number)
+                if id_match is False:
+                    verdict = REJECTED
+                    reasons.append(
+                        f"QR ID number {payload.id_number} does not match the "
+                        f"card ({card_fields.id_number or 'unreadable'})."
+                    )
+                elif id_match is True:
+                    matched.append("Card ID number")
+                else:
+                    warnings.append(
+                        "ID number could not be read from the card; the card "
+                        "cross-check was skipped."
+                    )
+                name_match = same_name(payload.full_name, card_fields.full_name)
+                if name_match is False:
+                    verdict = REJECTED
+                    reasons.append(
+                        f"Name mismatch: QR says {payload.full_name!r}, "
+                        f"card says {card_fields.full_name!r}."
+                    )
+                elif name_match is True:
+                    matched.append("Card name")
+
+        if matched:
+            reasons.append("Matched: " + ", ".join(matched) + ".")
+
+        result = QRVerificationResult(
+            verdict=verdict,
+            payload=payload,
+            person=person,
+            reasons=reasons,
+            warnings=warnings,
+            card_fields=card_fields,
+            card_expired=card_expired,
+            matched=matched,
+            created_at=created_at,
+            elapsed=time.time() - started,
+        )
+        self.store.log_verification(
+            VerificationLog(
+                created_at=created_at,
+                result=verdict,
+                id_number=payload.id_number if payload else None,
+                full_name=payload.full_name if payload else None,
+                enrolled=person is not None,
+                live_vs_card=None,
+                live_vs_enrolled=None,
+                card_expired=card_expired,
+                reasons=reasons,
+                warnings=warnings,
+                source="qr",
+            )
+        )
+        return result
+
+    @staticmethod
+    def _qr_verdict(
+        payload: QRPayload,
+        person: Person,
+        reasons: list[str],
+        warnings: list[str],
+        matched: list[str],
+    ) -> str:
+        """Compare QR fields with the stored student record."""
+        problems = 0
+
+        id_match = same_id(payload.id_number, person.id_number)
+        if id_match is True:
+            matched.append("ID number")
+        elif id_match is False:
+            problems += 1
+            reasons.append("QR ID number does not match the stored record.")
+
+        name_match = same_name(payload.full_name, person.full_name)
+        if name_match is True:
+            matched.append("Name")
+        elif name_match is False:
+            problems += 1
+            reasons.append(
+                f"Name mismatch: QR says {payload.full_name!r}, "
+                f"record says {person.full_name!r}."
+            )
+        else:
+            warnings.append(
+                "The QR code has no name; only the ID number was compared."
+            )
+
+        if payload.date_of_birth and person.date_of_birth:
+            if payload.date_of_birth != person.date_of_birth:
+                problems += 1
+                reasons.append(
+                    f"Date of birth mismatch: QR says {payload.date_of_birth}, "
+                    f"record says {person.date_of_birth}."
+                )
+            else:
+                matched.append("Date of birth")
+        elif payload.date_of_birth and not person.date_of_birth:
+            warnings.append(
+                "The record has no date of birth, so that field was not compared."
+            )
+
+        expiry = payload.date_of_expiry or person.date_of_expiry
+        if is_expired(expiry):
+            problems += 1
+            reasons.append(f"Card expired on {expiry}.")
+
+        if problems:
+            return REJECTED
+        if not matched:
+            warnings.append("No field could be compared; check the QR payload.")
+            return REVIEW
+        return VERIFIED
 
     # ------------------------------------------------------------------ #
     # Reporting
