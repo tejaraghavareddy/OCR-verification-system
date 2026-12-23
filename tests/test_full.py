@@ -33,7 +33,14 @@ from idverify.face import (
     FaceQualityError,
     ModelMissingError,
 )
-from idverify.idcard import CardFields, is_expired, parse_date
+from idverify.idcard import (
+    CardFields,
+    CardReader,
+    _clean_id,
+    _match_label,
+    is_expired,
+    parse_date,
+)
 from idverify.qrcode import decode_qr, parse_payload
 from idverify.store import (
     AttendanceLog,
@@ -310,6 +317,99 @@ def test_card_fields_helpers():
     assert full.missing() == []
     assert full.label("full_name") == "A B"
     assert full.as_dict()["id_number"] == "S-1"
+
+
+@pytest.mark.parametrize(
+    "line,field",
+    [
+        ("AADHAAR NO: 1234 5678 9012", "id_number"),
+        ("Aadhaar Number:", "id_number"),
+        ("EPIC NO:", "id_number"),
+        ("DL NO:", "id_number"),
+        ("Permanent Account Number:", "id_number"),
+        ("PASSPORT NO:", "id_number"),
+        ("Elector's Name: Asha Rao", "full_name"),
+    ],
+)
+def test_match_common_id_labels(line, field):
+    assert _match_label(line)[0] == field
+
+
+def test_clean_id_fixes_ocr_digit_swaps():
+    assert _clean_id("4471-9938-221O") == "4471-9938-2210"
+    assert _clean_id("s-1001") == "S-1001"
+    assert _clean_id("1234 5678 9012") == "123456789012"
+    assert _clean_id("") is None
+
+
+def test_parse_fields_reads_aadhaar_style_card(face_engine):
+    fields, _ = CardReader(face_engine)._parse_fields(
+        [
+            "GOVERNMENT OF INDIA",
+            "Asha Rao",
+            "DOB: 01/01/2000",
+            "Aadhaar No. 1234 5678 9012",
+            "Male",
+        ]
+    )
+    assert fields.full_name == "Asha Rao"
+    assert fields.id_number == "123456789012"
+    assert fields.date_of_birth == "2000-01-01"
+
+
+def test_parse_fields_reads_voter_and_pan_cards(face_engine):
+    reader = CardReader(face_engine)
+    voter, _ = reader._parse_fields(
+        ["Elector's Name: Asha Rao", "EPIC No. ABC1234567"]
+    )
+    assert voter.full_name == "Asha Rao"
+    assert voter.id_number == "ABC1234567"
+
+    pan, _ = reader._parse_fields(
+        ["Name: Asha Rao", "Permanent Account Number", "ABCDE1234F"]
+    )
+    assert pan.id_number == "ABCDE1234F"
+
+
+def test_id_label_rejects_name_like_value(face_engine):
+    fields, _ = CardReader(face_engine)._parse_fields(
+        ["ID NUMBER:", "BARACK H. OBAMA", "NAME: Asha Rao"]
+    )
+    assert fields.full_name == "Asha Rao"
+    assert fields.id_number is None
+
+
+def test_scan_retries_other_views_when_fields_missing(face_engine, card_image):
+    from types import SimpleNamespace
+
+    class RetryOCR:
+        def __init__(self):
+            self.calls = 0
+
+        def __call__(self, image):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    txts=("4471-9938-2210", "ID NUMBER:"),
+                    scores=(0.99, 0.99),
+                    boxes=None,
+                )
+            return SimpleNamespace(
+                txts=(
+                    "NAME:", "Sample Student",
+                    "ID NUMBER:", "4471-9938-2210",
+                    "DATE OF BIRTH:", "01 JAN 2000",
+                    "DATE OF EXPIRY:", "31 DEC 2030",
+                ),
+                scores=(0.99,) * 8,
+                boxes=None,
+            )
+
+    ocr = RetryOCR()
+    scan = CardReader(face_engine, ocr=ocr).scan(card_image)
+    assert ocr.calls >= 2
+    assert scan.fields.id_number == "4471-9938-2210"
+    assert scan.fields.full_name == "Sample Student"
 
 
 # --------------------------------------------------------------------------- #

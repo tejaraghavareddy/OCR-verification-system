@@ -30,6 +30,12 @@ class CameraError(RuntimeError):
     """The camera could not be opened or delivered a frame."""
 
 
+def _sharpness(frame: np.ndarray) -> float:
+    """Variance of the Laplacian: higher means crisper edges."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
 class Camera:
     """A single OpenCV capture device, opened lazily.
 
@@ -93,6 +99,23 @@ class Camera:
         if not ok or frame is None:
             raise CameraError("The camera did not return a frame.")
         return frame
+
+    def read_best(self, samples: int = 3) -> np.ndarray:
+        """Grab a short burst of frames and return the sharpest one.
+
+        Webcam auto-focus and auto-exposure can need a few frames to settle,
+        so the sharpest frame gives better OCR and face detail than the first.
+        """
+        frames = [self.read()]
+        for _ in range(max(0, samples - 1)):
+            if self._capture is None:
+                break
+            ok, frame = self._capture.read()
+            if ok and frame is not None:
+                frames.append(frame)
+        if len(frames) == 1:
+            return frames[0]
+        return max(frames, key=_sharpness)
 
     def snapshot(self, path: "str | Path") -> Path:
         """Save a one-shot frame to disk. Convenience wrapper around ``read()``."""

@@ -11,11 +11,12 @@ import time
 from dataclasses import dataclass, field as dc_field
 from typing import Optional
 
+import cv2
 import numpy as np
 
 from . import config
 from .face import DetectedFace, FaceEngine, FaceError
-from .util import load_image
+from .util import load_image, today_iso as _today_iso
 
 # --------------------------------------------------------------------------- #
 # OCR engine (lazy, shared - it is stateless and costs ~0.5s to construct)
@@ -42,19 +43,38 @@ def get_ocr():
 # "not followed by a letter or digit" guard, so `NO` inside `NUMBER` backtracks
 # to the full word instead of silently leaving `BER:` behind as the value.
 LABEL_RULES: list[tuple[str, list[str]]] = [
-    ("date_of_birth", [r"DATE\s*OF\s*BIRTH", r"BIRTH\s*DATE", r"\bDOB\b", r"BORN\s*ON"]),
+    ("date_of_birth", [
+        r"DATE\s*OF\s*BIRTH", r"BIRTH\s*DATE", r"\bDOB\b", r"BORN\s*ON",
+        r"YEAR\s*OF\s*BIRTH",
+    ]),
     ("date_of_expiry", [
         r"DATE\s*OF\s*EXPIR[A-Z]*", r"EXPIRY\s*DATE", r"EXPIR[A-Z]*",
-        r"VALID\s*(THRU|THROUGH|UNTIL)", r"REPLACE\s*BY", r"\bEXP\b",
+        r"VALID\s*(THRU|THROUGH|UNTIL|UPTO|UP\s*TO)", r"REPLACE\s*BY", r"\bEXP\b",
     ]),
     ("id_number", [
         r"ID\s*(CARD\s*)?(NUMBER|NUMB|NUM|NO|N|#)",
-        r"IDENTITY\s*(NUMBER|NO)[A-Z]*",
+        r"IDENTITY\s*(CARD\s*)?(NUMBER|NO)[A-Z]*",
         r"NATIONAL\s*ID(\s*(NUMBER|NO))?", r"\bNID\b",
-        r"CITIZEN[A-Z]*\s*(NUMBER|NO|#)", r"PASSPORT\s*(NUMBER|NO|#)",
-        r"DOCUMENT\s*(NUMBER|NO)", r"\bSSN\b", r"\bDL\s*NO\b", r"\bID\b",
+        r"CITIZEN[A-Z]*\s*(NUMBER|NO|#)",
+        r"PASSPORT\s*(NUMBER|NO|#)",
+        r"DOCUMENT\s*(NUMBER|NO)",
+        r"PERMANENT\s*ACCOUNT\s*(NUMBER|NO)",
+        r"\bPAN\s*(NO|NUMBER|CARD)?\b",
+        r"AADHAAR\s*(NO|NUMBER|CARD|ID|UID)?", r"AADHAR\s*(NO|NUMBER|CARD|ID)?",
+        r"UNIQUE\s*IDENTIFICATION\s*(NUMBER|NO|ID)", r"\bUIDAI?\b",
+        r"EPIC\s*(NO|NUMBER)?", r"ELECTOR[A-Z'’]*\s*(ID|NO|NUMBER)",
+        r"VOTER\s*(ID|CARD)?\s*(NO|NUMBER)?",
+        r"(DRIVING\s*)?LICEN[CS]E\s*(NO|NUMBER|#)", r"\bDL\s*(NO|NUMBER|#)",
+        r"\bDLN\b",
+        r"STUDENT\s*(ID|NO|NUMBER)",
+        r"(REGISTRATION|REG|ENROL?MENT|ROLL|ADMISSION|EMPLOYEE)\s*(NO|NUMBER|ID|#)",
+        r"\bUSN\b", r"\bSSN\b", r"\bID\b",
     ]),
-    ("full_name", [r"FULL\s*NAME", r"NAME", r"SURNAME", r"GIVEN\s*NAME", r"HOLDER", r"BEARER"]),
+    ("full_name", [
+        r"FULL\s*NAME", r"ELECTOR[A-Z'’]*\s*NAME", r"STUDENT\s*NAME",
+        r"CANDIDATE\s*NAME", r"EMPLOYEE\s*NAME", r"HOLDER\s*NAME",
+        r"NAME", r"SURNAME", r"GIVEN\s*NAME", r"HOLDER", r"BEARER",
+    ]),
     ("sex", [r"\bSEX\b", r"GENDER"]),
     ("nationality", [r"NATIONALITY", r"COUNTRY\s*OF\s*CITIZENSHIP"]),
 ]
@@ -152,7 +172,7 @@ def is_expired(date_iso: Optional[str], today_iso: Optional[str] = None) -> Opti
     """``True`` when the card has expired, ``None`` when it cannot be judged."""
     if not date_iso:
         return None
-    today = today_iso or time.strftime("%Y-%m-%d")
+    today = today_iso or _today_iso()
     return date_iso < today
 
 
@@ -258,8 +278,100 @@ def _looks_like_value(text: str) -> bool:
     return bool(re.search(r"[A-Za-z0-9]", text))
 
 
-_ID_FALLBACK = re.compile(r"\b(?=[A-Z0-9\-]{6,}\b)[A-Z]{0,2}\d[\d\-]{4,17}\d\b")
+_ID_PATTERNS = (
+    # 4471-9938-2210, DL-0420110149646, ABC1234567, A1234567, S-1001
+    re.compile(r"\b(?=[A-Z0-9/\-]{6,24}\b)[A-Z]{0,3}[\- ]?\d[\d\-/]{4,20}\d\b"),
+    # PAN: ABCDE1234F
+    re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
+    # Aadhaar-style digit groups: 1234 5678 9012
+    re.compile(r"\b(?=(?:\D*\d){7,})\d{2,5}(?:[ \-]\d{2,5}){2,4}\b"),
+    # Any other alphanumeric token that has enough digits
+    re.compile(r"\b[A-Z0-9][A-Z0-9/\-]{4,23}\b"),
+)
 _ALPHA_NAME = re.compile(r"^[A-Za-z][A-Za-z'’.\-]+(?:\s+[A-Za-z][A-Za-z'’.\-]+){1,}$")
+_DATE_TOKEN = re.compile(r"^\d{1,2}[A-Z]{3,9}\d{2,4}$")
+_NAME_NOISE = re.compile(
+    r"\b(REPUBLIC|GOVERNMENT|GOVT|INDIA|IDENTITY|IDENTIFICATION|AUTHORITY|"
+    r"AADHAAR|AADHAR|UIDAI|ELECTION|COMMISSION|DEPARTMENT|CARD|LICEN[CS]E|"
+    r"PASSPORT|UNIQUE|PERMANENT|ACCOUNT|INCOME|TAX|SIGNATURE)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_date_token(token: str) -> bool:
+    return bool(parse_date(token) or _DATE_TOKEN.match(token.upper()))
+
+
+def _id_from_line(line: str) -> Optional[str]:
+    """Find an ID-number token in one OCR line (used when no label was read)."""
+    for index, pattern in enumerate(_ID_PATTERNS):
+        for match in pattern.finditer(line):
+            token = match.group(0)
+            digits = sum(ch.isdigit() for ch in token)
+            need = 8 if index == 2 else 4
+            if digits < need or _is_date_token(token):
+                continue
+            return token
+    return None
+
+
+def _looks_like_id(text: str) -> bool:
+    """True when a line can plausibly be an ID number (not a name or a date)."""
+    if not text or not _looks_like_value(text):
+        return False
+    compact = re.sub(r"[\s\-/.#]+", "", text)
+    if not (4 <= len(compact) <= 32) or not any(ch.isdigit() for ch in compact):
+        return False
+    if _is_date_token(text.strip()):
+        return False
+    long_words = [
+        word for word in re.split(r"\s+", text.strip())
+        if len(word) >= 4 and word.isalpha()
+    ]
+    return not long_words
+
+
+_FIELD_WEIGHTS = {
+    "id_number": 5,
+    "full_name": 4,
+    "date_of_birth": 3,
+    "date_of_expiry": 3,
+    "sex": 1,
+    "nationality": 1,
+}
+
+
+def _field_score(fields: CardFields, labelled: set[str]) -> int:
+    """Rank one OCR pass: labelled fields beat fallback guesses."""
+    score = 0
+    for key, weight in _FIELD_WEIGHTS.items():
+        if getattr(fields, key):
+            score += weight + (6 if key in labelled else 0)
+    return score
+
+
+def _enhanced_for_ocr(img: np.ndarray) -> np.ndarray:
+    """Enlarged, contrast-boosted copy of the card for a second OCR attempt."""
+    height, width = img.shape[:2]
+    longest = max(height, width, 1)
+    out = img
+    if longest < 1600:
+        factor = min(2.5, 1600.0 / longest)
+        if factor > 1.05:
+            out = cv2.resize(
+                out, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC
+            )
+    try:
+        lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
+        lightness, a_channel, b_channel = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+        lightness = clahe.apply(lightness)
+        out = cv2.cvtColor(
+            cv2.merge((lightness, a_channel, b_channel)), cv2.COLOR_LAB2BGR
+        )
+    except cv2.error:
+        pass
+    return out
 
 
 class CardReader:
@@ -273,31 +385,71 @@ class CardReader:
         engine = self._ocr or get_ocr()
         return engine(image)
 
+    @staticmethod
+    def _ocr_entries(result) -> list[tuple[str, float, tuple]]:
+        """Turn a RapidOCR result into ``(text, score, box)`` entries."""
+        entries: list[tuple[str, float, tuple]] = []
+        if result is None:
+            return entries
+        boxes = result.boxes if result.boxes is not None else []
+        texts = result.txts or []
+        scores = result.scores or []
+        for index, text in enumerate(texts):
+            score = float(scores[index]) if index < len(scores) else 1.0
+            if score < config.OCR_MIN_LINE_SCORE or not str(text).strip():
+                continue
+            box = boxes[index] if index < len(boxes) else None
+            if box is None:
+                box = (
+                    (0, index * 10), (1, index * 10),
+                    (1, index * 10 + 8), (0, index * 10 + 8),
+                )
+            entries.append((str(text), score, box))
+        return entries
+
+    @staticmethod
+    def _ocr_views(img: np.ndarray):
+        """Yield the card image plus fallback views, best first.
+
+        The first pass is the image as given, which is enough for a clear,
+        upright card. If the important fields are still missing, later passes
+        try an enlarged, contrast-boosted copy and the other three
+        orientations (portrait photos and upside-down phones are common).
+        """
+        height, width = img.shape[:2]
+        yield img
+        if height > width:
+            yield cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            yield cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+        yield _enhanced_for_ocr(img)
+        yield cv2.rotate(img, cv2.ROTATE_180)
+        if height <= width:
+            yield cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            yield cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+
     # ------------------------------------------------------------------ #
     def scan(self, image) -> CardScan:
         started = time.time()
         img = load_image(image)
         warnings: list[str] = []
 
-        result = self._run_ocr(img)
-        entries: list[tuple[str, float, tuple]] = []
-        if result is not None:
-            boxes = result.boxes if result.boxes is not None else []
-            texts = result.txts or []
-            scores = result.scores or []
-            for index, text in enumerate(texts):
-                score = float(scores[index]) if index < len(scores) else 1.0
-                if score < config.OCR_MIN_LINE_SCORE or not str(text).strip():
-                    continue
-                box = boxes[index] if index < len(boxes) else None
-                if box is None:
-                    entries.append((str(text), score, ((0, index * 10), (1, index * 10), (1, index * 10 + 8), (0, index * 10 + 8))))
-                else:
-                    entries.append((str(text), score, box))
+        best: Optional[tuple[int, np.ndarray, list, CardFields]] = None
+        for view in self._ocr_views(img):
+            entries = self._ocr_entries(self._run_ocr(view))
+            lines = _reading_order(entries)
+            fields, labelled = self._parse_fields(lines)
+            fields.raw_lines = lines
+            score = _field_score(fields, labelled)
+            if best is None or score > best[0]:
+                best = (score, view, entries, fields)
+            if "id_number" in labelled and "full_name" in labelled:
+                break
 
-        lines = _reading_order(entries)
-        fields = self._extract_fields(lines)
-        fields.raw_lines = lines
+        if best is None:
+            best = (0, img, [], CardFields())
+        _, view, entries, fields = best
+        lines = fields.raw_lines
+
         if not lines:
             warnings.append("No text could be read from the card.")
         if not fields.id_number:
@@ -308,7 +460,7 @@ class CardReader:
         if entries and len(low_confidence) > len(entries) / 2:
             warnings.append("OCR confidence is low; check the captured image.")
 
-        portrait, portrait_face, faces = self._extract_portrait(img, warnings)
+        portrait, portrait_face, faces = self._extract_portrait(view, warnings)
 
         return CardScan(
             fields=fields,
@@ -320,26 +472,37 @@ class CardReader:
         )
 
     # ------------------------------------------------------------------ #
-    def _extract_fields(self, lines: list[str]) -> CardFields:
+    def _parse_fields(self, lines: list[str]) -> tuple[CardFields, set[str]]:
+        """Extract fields and the set of fields that came from a printed label."""
         fields = CardFields()
         values: dict[str, str] = {}
+        labelled: set[str] = set()
         pending: Optional[str] = None
         consumed: set[str] = set()
 
         for line in lines:
             label, inline = _match_label(line)
             if label is not None:
-                if inline and _looks_like_value(inline):
+                usable = bool(inline) and _looks_like_value(inline)
+                if usable and label == "id_number":
+                    usable = _looks_like_id(inline)
+                if usable:
                     if label not in values:
                         values[label] = inline
+                        labelled.add(label)
                         consumed.add(line)
                     pending = None
                 else:
                     pending = label
                 continue
             if pending and _looks_like_value(line):
-                values.setdefault(pending, line)
-                consumed.add(line)
+                if pending == "id_number" and not _looks_like_id(line):
+                    pending = None
+                    continue
+                if pending not in values:
+                    values[pending] = line
+                    labelled.add(pending)
+                    consumed.add(line)
                 pending = None
 
         for key in ("date_of_birth", "date_of_expiry", "id_number", "full_name", "sex", "nationality"):
@@ -352,12 +515,14 @@ class CardReader:
         fields.full_name = _clean_name(values.get("full_name"))
         fields.id_number = _clean_id(values.get("id_number"))
         fields.date_of_birth = parse_date(values.get("date_of_birth", ""))
-        if not fields.date_of_birth and values.get("date_of_birth"):
-            fields.date_of_birth = None
         fields.date_of_expiry = parse_date(values.get("date_of_expiry", ""))
         sex = values.get("sex")
         fields.sex = sex[:12] if sex else None
         fields.nationality = values.get("nationality")
+        return fields, labelled
+
+    def _extract_fields(self, lines: list[str]) -> CardFields:
+        fields, _ = self._parse_fields(lines)
         return fields
 
     @staticmethod
@@ -367,9 +532,9 @@ class CardReader:
             for line in candidates:
                 if _match_label(line)[0] is not None:
                     continue
-                match = _ID_FALLBACK.search(line)
-                if match and any(ch.isdigit() for ch in match.group(0)):
-                    return match.group(0)
+                token = _id_from_line(line)
+                if token:
+                    return token
             return None
         if key in ("date_of_birth", "date_of_expiry"):
             for line in candidates:
@@ -381,6 +546,8 @@ class CardReader:
         if key == "full_name":
             for line in candidates:
                 if _match_label(line)[0] is not None:
+                    continue
+                if _NAME_NOISE.search(line):
                     continue
                 if _ALPHA_NAME.match(line) and not parse_date(line):
                     return line
@@ -424,5 +591,12 @@ def _clean_name(value: Optional[str]) -> Optional[str]:
 def _clean_id(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
-    text = re.sub(r"\s+", "", value).strip(" .,:;-").upper()
+    text = re.sub(r"\s+", " ", value).strip(" .,:;,-#")
+    digits = sum(ch.isdigit() for ch in text)
+    letters = sum(ch.isalpha() for ch in text)
+    # OCR engines swap O/0, I/1, S/5 and so on. Fix them only when the
+    # value is almost all digits, so real letter prefixes (S-1001) stay.
+    if digits >= 4 and digits >= 6 * max(letters, 1):
+        text = _fix_digits(text)
+    text = re.sub(r"\s+", "", text).strip(" .,:;-").upper()
     return text or None

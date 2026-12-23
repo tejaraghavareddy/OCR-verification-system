@@ -91,6 +91,15 @@ def _safe_filename(path: str) -> str:
     return path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
 
 
+def _capture_best_frame(index: int) -> np.ndarray:
+    """Take the sharpest of a few frames, then release the camera at once."""
+    camera = Camera(index)
+    try:
+        return camera.read_best()
+    finally:
+        camera.release()
+
+
 # --------------------------------------------------------------------------- #
 # Scrollable container for tall tabs
 # --------------------------------------------------------------------------- #
@@ -341,7 +350,7 @@ class CapturePanel(ttk.LabelFrame):
         except (TypeError, ValueError):
             index = 0
         self.app.run_async(
-            lambda: Camera(index).read(),
+            lambda: _capture_best_frame(index),
             self._set_capture,
             busy_msg=f"Reading camera {index}...",
         )

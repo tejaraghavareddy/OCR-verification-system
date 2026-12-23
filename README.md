@@ -623,7 +623,9 @@ If the card photo has more than one face (for example, a card with a group photo
 
 ### Unusual card layouts
 
-The app reads cards by looking for labels like "NAME:", "ID NUMBER:", "DATE OF BIRTH:". If your card uses different labels or a different layout, you might need to add the new labels to the app's label list (in `idverify/idcard.py`).
+The app reads cards by looking for labels like "NAME:", "ID NUMBER:", "DATE OF BIRTH:", "Aadhaar No.", "PAN", "EPIC No.", "DL No.", "Passport No." and "DOB". If a label is not found, it looks for anything that looks like an ID number, such as `4471-9938-2210`, `1234 5678 9012` or `ABCDE1234F`.
+
+If your card still does not read, take the photo again in good light. The app also retries the card photo turned 90 or 180 degrees on its own.
 
 ---
 
