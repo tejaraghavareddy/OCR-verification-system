@@ -92,6 +92,75 @@ def _safe_filename(path: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Scrollable container for tall tabs
+# --------------------------------------------------------------------------- #
+class ScrollArea(ttk.Frame):
+    """A vertical scroll area. Put widgets inside ``self.inner``.
+
+    The inner frame keeps the width of the visible area, so the tab still
+    fills the window, and the scrollbar and mouse wheel reach content that is
+    taller than the window.
+    """
+
+    def __init__(self, master, padding: int = 10) -> None:
+        super().__init__(master)
+        try:
+            background = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+        except tk.TclError:
+            background = "#f0f0f0"
+        self.canvas = tk.Canvas(
+            self, highlightthickness=0, borderwidth=0, background=background
+        )
+        self.scrollbar = ttk.Scrollbar(
+            self, orient="vertical", command=self.canvas.yview
+        )
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.scrollbar.pack(side="right", fill="y")
+
+        self.inner = ttk.Frame(self.canvas, padding=padding)
+        self._window = self.canvas.create_window(
+            (0, 0), window=self.inner, anchor="nw"
+        )
+        self.inner.bind("<Configure>", self._sync_scrollregion)
+        self.canvas.bind("<Configure>", self._sync_width)
+
+        # Wheel events go to the widget under the pointer, so listen globally
+        # and scroll only when the pointer is inside this scroll area.
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all(sequence, self._on_wheel, add="+")
+
+    def _sync_scrollregion(self, _event: Any = None) -> None:
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _sync_width(self, event: Any) -> None:
+        self.canvas.itemconfigure(self._window, width=event.width)
+
+    def _on_wheel(self, event: Any) -> Optional[str]:
+        widget = getattr(event, "widget", None)
+        while widget is not None and widget is not self:
+            widget = getattr(widget, "master", None)
+        if widget is not self:
+            return None
+        try:
+            if not self.canvas.winfo_exists():
+                return None
+            first, last = self.canvas.yview()
+            if first <= 0.0 and last >= 1.0:
+                return None
+            if getattr(event, "num", None) == 4:
+                step = -1
+            elif getattr(event, "num", None) == 5:
+                step = 1
+            else:
+                step = -1 if getattr(event, "delta", 0) > 0 else 1
+            self.canvas.yview_scroll(step, "units")
+        except tk.TclError:
+            return None
+        return "break"
+
+
+# --------------------------------------------------------------------------- #
 # Live camera preview panel
 # --------------------------------------------------------------------------- #
 class LiveCameraPanel(ttk.LabelFrame):
@@ -334,11 +403,14 @@ class CapturePanel(ttk.LabelFrame):
 # --------------------------------------------------------------------------- #
 class VerifyTab(ttk.Frame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, padding=10)
+        super().__init__(master)
         self.app = app
+        self.scroll = ScrollArea(self, padding=10)
+        self.scroll.pack(fill="both", expand=True)
+        body = self.scroll.inner
 
         intro = ttk.Label(
-            self,
+            body,
             text=(
                 "1. Add the ID card (camera snapshot or file).\n"
                 "2. Add a live capture of the person (camera snapshot or file).\n"
@@ -354,7 +426,7 @@ class VerifyTab(ttk.Frame):
         )
         intro.pack(fill="x")
 
-        inputs = ttk.Frame(self)
+        inputs = ttk.Frame(body)
         inputs.pack(side="left", fill="y", padx=(0, 12))
         panels = ttk.Frame(inputs)
         panels.pack(fill="x")
@@ -374,7 +446,7 @@ class VerifyTab(ttk.Frame):
             side="left", padx=(6, 0), ipady=7
         )
 
-        self.result = ttk.Frame(self, padding=(6, 0))
+        self.result = ttk.Frame(body, padding=(6, 0))
         self.result.pack(side="right", fill="both", expand=True)
         self._build_empty()
 
@@ -491,11 +563,14 @@ class VerifyTab(ttk.Frame):
 
 class EnrollTab(ttk.Frame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, padding=10)
+        super().__init__(master)
         self.app = app
+        self.scroll = ScrollArea(self, padding=10)
+        self.scroll.pack(fill="both", expand=True)
+        body = self.scroll.inner
 
         intro = ttk.Label(
-            self,
+            body,
             text=(
                 "1. Add the ID card (camera snapshot or file).\n"
                 "2. Add a live capture of the person (camera snapshot or file).\n"
@@ -511,7 +586,7 @@ class EnrollTab(ttk.Frame):
         )
         intro.pack(fill="x")
 
-        inputs = ttk.Frame(self)
+        inputs = ttk.Frame(body)
         inputs.pack(side="left", fill="y", padx=(0, 12))
         panels = ttk.Frame(inputs)
         panels.pack(fill="x")
@@ -532,7 +607,7 @@ class EnrollTab(ttk.Frame):
         )
 
         self.message = tk.Text(
-            self,
+            body,
             width=40,
             height=14,
             wrap="word",
