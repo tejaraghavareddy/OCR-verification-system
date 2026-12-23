@@ -46,6 +46,8 @@ VERDICT_COLORS = {
 }
 
 PREVIEW_W, PREVIEW_H = 260, 174
+COMPACT_PREVIEW = (200, 120)
+CAMERA_PREVIEW = (200, 110)
 IMAGE_TYPES = [
     ("Images", "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff"),
     ("All files", "*.*"),
@@ -114,8 +116,8 @@ class LiveCameraPanel(ttk.LabelFrame):
 
         self.preview = tk.Label(
             self,
-            width=PREVIEW_W,
-            height=PREVIEW_H,
+            width=CAMERA_PREVIEW[0],
+            height=CAMERA_PREVIEW[1],
             relief="sunken",
             bg="#101418",
         )
@@ -194,9 +196,9 @@ class LiveCameraPanel(ttk.LabelFrame):
                 "#0b6b2f",
             )
             try:
-                photo = _to_photo(frame)
+                photo = _to_photo(frame, CAMERA_PREVIEW)
             except Exception:
-                photo = _blank_photo()
+                photo = _blank_photo(CAMERA_PREVIEW)
             self.preview.configure(image=photo)
             self.preview.image = photo
         self._timer_id = self.after(self.REFRESH_MS, self._tick)
@@ -213,7 +215,7 @@ class LiveCameraPanel(ttk.LabelFrame):
         self.status_label.configure(text=text, foreground=color)
 
     def _show_blank(self) -> None:
-        photo = _blank_photo()
+        photo = _blank_photo(CAMERA_PREVIEW)
         self.preview.configure(image=photo)
         self.preview.image = photo
 
@@ -229,15 +231,26 @@ class LiveCameraPanel(ttk.LabelFrame):
 class CapturePanel(ttk.LabelFrame):
     """One input slot: take a picture from the camera or load a file."""
 
-    def __init__(self, master, title: str, app: "App") -> None:
+    def __init__(
+        self,
+        master,
+        title: str,
+        app: "App",
+        preview_size: tuple[int, int] = COMPACT_PREVIEW,
+    ) -> None:
         super().__init__(master, text=title, padding=8)
         self.app = app
+        self._size = preview_size
         self.image: Any = None  # np.ndarray (camera) or str path (file)
         self.source_label = ttk.Label(self, text="No image selected", anchor="center")
         self.source_label.pack(fill="x")
 
         self.preview = tk.Label(
-            self, width=PREVIEW_W, height=PREVIEW_H, relief="sunken", bg="#101418"
+            self,
+            width=preview_size[0],
+            height=preview_size[1],
+            relief="sunken",
+            bg="#101418",
         )
         self.preview.pack(pady=6)
         self._show_blank()
@@ -292,7 +305,7 @@ class CapturePanel(ttk.LabelFrame):
         self.image = image
         self.source_label.configure(text=label)
         try:
-            photo = _to_photo(load_image(image))
+            photo = _to_photo(load_image(image), self._size)
         except (OSError, ValueError):
             return
         self.preview.configure(image=photo)
@@ -304,15 +317,16 @@ class CapturePanel(ttk.LabelFrame):
         self._show_blank()
 
     def _show_blank(self) -> None:
-        photo = _blank_photo()
+        photo = _blank_photo(self._size)
         self.preview.configure(image=photo)
         self.preview.image = photo
 
     @property
     def ready(self) -> bool:
-        return self.image is not None and (
-            isinstance(self.image, np.ndarray) and self.image.size > 0
-        )
+        if isinstance(self.image, np.ndarray):
+            return self.image.size > 0
+        # A file selection is stored as a non-empty path string.
+        return isinstance(self.image, str) and bool(self.image)
 
 
 # --------------------------------------------------------------------------- #
@@ -342,18 +356,22 @@ class VerifyTab(ttk.Frame):
 
         inputs = ttk.Frame(self)
         inputs.pack(side="left", fill="y", padx=(0, 12))
-        self.card = CapturePanel(inputs, "1 - ID card", app)
-        self.card.pack(fill="x")
-        self.face = CapturePanel(inputs, "2 - Live capture", app)
-        self.face.pack(fill="x", pady=(10, 0))
+        panels = ttk.Frame(inputs)
+        panels.pack(fill="x")
+        self.card = CapturePanel(panels, "1 - ID card", app)
+        self.card.pack(side="left", anchor="n")
+        self.face = CapturePanel(panels, "2 - Live capture", app)
+        self.face.pack(side="left", anchor="n", padx=(10, 0))
+        self.camera_slot = ttk.Frame(panels)
+        self.camera_slot.pack(side="left", anchor="n", fill="y", padx=(10, 0))
 
         action = ttk.Frame(inputs)
-        action.pack(fill="x", pady=(12, 0))
+        action.pack(fill="x", pady=(10, 0))
         ttk.Button(action, text="VERIFY IDENTITY", command=self.start).pack(
-            fill="x", ipady=7
+            side="left", fill="x", expand=True, ipady=7
         )
         ttk.Button(action, text="Clear", command=self.clear).pack(
-            fill="x", padx=(6, 0), ipady=7
+            side="left", padx=(6, 0), ipady=7
         )
 
         self.result = ttk.Frame(self, padding=(6, 0))
@@ -495,24 +513,32 @@ class EnrollTab(ttk.Frame):
 
         inputs = ttk.Frame(self)
         inputs.pack(side="left", fill="y", padx=(0, 12))
-        self.card: CapturePanel = CapturePanel(inputs, "1 - ID card", app)
-        self.card.pack(fill="x")
+        panels = ttk.Frame(inputs)
+        panels.pack(fill="x")
+        self.card: CapturePanel = CapturePanel(panels, "1 - ID card", app)
+        self.card.pack(side="left", anchor="n")
         self.face: CapturePanel = CapturePanel(
-            inputs, "2 - Live capture of the holder", app
+            panels, "2 - Live capture of holder", app
         )
-        self.face.pack(fill="x", pady=(10, 0))
+        self.face.pack(side="left", anchor="n", padx=(10, 0))
 
         action = ttk.Frame(inputs)
-        action.pack(fill="x", pady=(12, 0))
+        action.pack(fill="x", pady=(10, 0))
         ttk.Button(action, text="ENROLL IDENTITY", command=self.start).pack(
-            fill="x", ipady=7
+            side="left", fill="x", expand=True, ipady=7
         )
         ttk.Button(action, text="Clear", command=self.clear).pack(
-            fill="x", padx=(6, 0), ipady=7
+            side="left", padx=(6, 0), ipady=7
         )
 
         self.message = tk.Text(
-            self, wrap="word", relief="flat", bg="#f7f7f7", state="disabled"
+            self,
+            width=40,
+            height=14,
+            wrap="word",
+            relief="flat",
+            bg="#f7f7f7",
+            state="disabled",
         )
         self.message.pack(side="right", fill="both", expand=True, padx=(6, 0))
         self._set(
@@ -672,18 +698,20 @@ class QRTab(ttk.Frame):
 
         inputs = ttk.Frame(self)
         inputs.pack(side="left", fill="y", padx=(0, 12))
-        self.qr = CapturePanel(inputs, "1 - QR code", app)
-        self.qr.pack(fill="x")
-        self.card = CapturePanel(inputs, "2 - ID card (optional)", app)
-        self.card.pack(fill="x", pady=(10, 0))
+        panels = ttk.Frame(inputs)
+        panels.pack(fill="x")
+        self.qr = CapturePanel(panels, "1 - QR code", app)
+        self.qr.pack(side="left", anchor="n")
+        self.card = CapturePanel(panels, "2 - ID card (optional)", app)
+        self.card.pack(side="left", anchor="n", padx=(10, 0))
 
         action = ttk.Frame(inputs)
-        action.pack(fill="x", pady=(12, 0))
+        action.pack(fill="x", pady=(10, 0))
         ttk.Button(action, text="CHECK QR", command=self.start).pack(
-            fill="x", ipady=7
+            side="left", fill="x", expand=True, ipady=7
         )
         ttk.Button(action, text="Clear", command=self.clear).pack(
-            fill="x", padx=(6, 0), ipady=7
+            side="left", padx=(6, 0), ipady=7
         )
 
         self.result = ttk.Frame(self, padding=(6, 0))
@@ -869,8 +897,8 @@ class App(tk.Tk):
     def __init__(self, home: Optional[str] = None) -> None:
         super().__init__()
         self.title(f"IDVerify {__version__} — offline identity verification")
-        self.geometry("1120x720")
-        self.minsize(940, 620)
+        self.geometry("1120x680")
+        self.minsize(1040, 600)
         self._home = home
         self._system: Optional[IdentitySystem] = None
         self._busy = False
@@ -950,9 +978,9 @@ class App(tk.Tk):
         # The live camera preview lives on the Verify tab so it is easy to
         # reach while aiming the card and the face.
         self.verify_tab.live_camera = LiveCameraPanel(
-            self.verify_tab, self
+            self.verify_tab.camera_slot, self
         )
-        self.verify_tab.live_camera.pack(fill="x", pady=(0, 10))
+        self.verify_tab.live_camera.pack(fill="x")
 
         self.after(150, self.history_tab.refresh)
 
@@ -998,10 +1026,15 @@ class App(tk.Tk):
 
     def _on_tab(self, _event: Any) -> None:
         current = self.notebook.select()
-        name = current.winfo_name() if hasattr(current, "winfo_name") else ""
-        if name.endswith("records_tab"):
+        if not current:
+            return
+        try:
+            widget = self.nametowidget(current)
+        except (KeyError, ValueError):
+            return
+        if widget is self.records_tab:
             self.records_tab.refresh()
-        elif name.endswith("history_tab"):
+        elif widget is self.history_tab:
             self.history_tab.refresh()
 
     # -- worker helper ---------------------------------------------------

@@ -10,6 +10,7 @@ import sys
 from typing import Optional, Sequence
 
 from . import __version__, config
+from .camera import CameraError
 from .engine import (
     REVIEW,
     VERIFIED,
@@ -90,6 +91,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command in (None, "gui"):
         return _run_gui()
 
+    if args.command == "attend":
+        from . import attend
+
+        return attend.main(_attend_argv(args))
+
     try:
         system = IdentitySystem(home=args.home)
     except ModelMissingError as exc:
@@ -105,19 +111,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _cmd_verify(system, args)
         if args.command == "qr":
             return _cmd_qr(system, args)
-        if args.command == "attend":
-            return _cmd_attend(args)
         if args.command == "history":
             return _cmd_history(system, args)
         if args.command == "list":
             return _cmd_list(system)
         if args.command == "forget":
             return _cmd_forget(system, args)
-    except (FaceError, EnrollError, FileNotFoundError, ValueError) as exc:
+    except (FaceError, EnrollError, CameraError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
     parser.error(f"unknown command {args.command!r}")
     return 3
+
+
+def _attend_argv(args) -> list[str]:
+    """Translate the ``attend`` subcommand options into the attend module's argv."""
+    argv = ["--camera", str(args.camera)]
+    if getattr(args, "home", None):
+        argv += ["--home", str(args.home)]
+    if args.enroll:
+        argv.append("--enroll")
+    if args.list:
+        argv.append("--list")
+    if args.export:
+        argv += ["--export", str(args.export)]
+    if args.clear:
+        argv.append("--clear")
+    return argv
 
 
 # --------------------------------------------------------------------------- #

@@ -24,9 +24,10 @@ Exit codes mirror the CLI:
 from __future__ import annotations
 
 import argparse
+import csv
 import sys
 import time
-from datetime import date
+from pathlib import Path
 from typing import Optional, Sequence
 
 import cv2
@@ -44,9 +45,7 @@ from idverify.engine import (
 )
 from idverify.face import FaceError, ModelMissingError
 from idverify.store import Store, AttendanceLog
-
-
-today_iso = date.today().isoformat()
+from idverify.util import today_iso
 
 
 # --------------------------------------------------------------------------- #
@@ -108,7 +107,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.list or args.export:
-        return _cmd_list(args)
+        return _cmd_list_and_export(args)
 
     if args.clear:
         _cmd_clear(args)
@@ -122,9 +121,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 # --------------------------------------------------------------------------- #
 
 
+def _store_home(args):
+    """Data directory from ``--home`` (None means the default home dir)."""
+    return Path(args.home).expanduser() if args.home else None
+
+
 def _cmd_list(args) -> int:
     try:
-        store = Store(args.home and config.home_dir() / args.home)
+        store = Store(_store_home(args))
     except ModelMissingError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
@@ -135,7 +139,7 @@ def _cmd_list(args) -> int:
         store.close()
         return 0
 
-    print(f"Attendance register — {today_iso}  ({len(entries)} records)")
+    print(f"Attendance register — {today_iso()}  ({len(entries)} records)")
     print("-" * 78)
     print(
         f"{'TIME':<9}{'ID NUMBER':<16}{'NAME':<24}{'VERDICT':<10}"
@@ -162,36 +166,46 @@ def _cmd_export(args) -> int:
     if not args.export:
         return 0
     try:
-        store = Store(args.home and config.home_dir() / args.home)
+        store = Store(_store_home(args))
     except ModelMissingError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
 
     entries = store.today_attendances()
-    with open(args.export, "w") as f:
-        f.write("time,id_number,name,result,live_vs_card,live_vs_enrolled,card_expired,reasons\n")
+    export_path = Path(args.export)
+    export_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(export_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "time", "id_number", "name", "result", "live_vs_card",
+            "live_vs_enrolled", "card_expired", "reasons",
+        ])
         for e in entries:
-            reasons = "; ".join(e.reasons)
-            f.write(
-                f"{e.created_at[11:19]},{e.id_number or ''},{e.full_name or ''},"
-                f"{e.result},{e.live_vs_card or ''},{e.live_vs_enrolled or ''},"
-                f"{e.card_expired or ''},{reasons}\n"
-            )
+            writer.writerow([
+                e.created_at[11:19],
+                e.id_number or "",
+                e.full_name or "",
+                e.result,
+                "" if e.live_vs_card is None else e.live_vs_card,
+                "" if e.live_vs_enrolled is None else e.live_vs_enrolled,
+                "" if e.card_expired is None else e.card_expired,
+                "; ".join(e.reasons),
+            ])
     print(f"Exported {len(entries)} records to {args.export}")
     store.close()
     return 0
 
 
 def _cmd_list_and_export(args) -> int:
-    _cmd_list(args)
+    code = _cmd_list(args)
     if args.export:
-        _cmd_export(args)
-    return 0
+        code = _cmd_export(args) or code
+    return code
 
 
 def _cmd_clear(args) -> int:
     try:
-        store = Store(args.home and config.home_dir() / args.home)
+        store = Store(_store_home(args))
     except ModelMissingError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
@@ -344,7 +358,9 @@ def _preview_small(frame: np.ndarray) -> None:
     chars = " .:-=+*#%@"
     print()
     for row in small:
-        line = "".join(chars[min(len(chars) - 1, v * len(chars) // 256)] for v in row)
+        line = "".join(
+            chars[min(len(chars) - 1, int(v) * len(chars) // 256)] for v in row
+        )
         print("  " + line)
     print()
 
@@ -374,3 +390,7 @@ def _score(value: Optional[float]) -> str:
     if value is None:
         return "n/a"
     return f"{value:.3f}"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

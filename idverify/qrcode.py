@@ -88,23 +88,36 @@ def decode_qr(image) -> list[str]:
     return _decode_once(bigger)
 
 
-def _decode_once(img: np.ndarray) -> list[str]:
-    detector = cv2.QRCodeDetector()
-    found: list[str] = []
+def _decode_with(detector, img: np.ndarray) -> list[str]:
     try:
         ok, decoded, _points, _ = detector.detectAndDecodeMulti(img)
         if ok and decoded:
             found = [str(text).strip() for text in decoded if str(text).strip()]
+            if found:
+                return found
     except cv2.error:
-        found = []
-    if found:
-        return found
+        pass
     try:
         text, _points, _ = detector.detectAndDecode(img)
         if text and text.strip():
             return [text.strip()]
     except cv2.error:
         pass
+    return []
+
+
+def _decode_once(img: np.ndarray) -> list[str]:
+    detectors = [cv2.QRCodeDetector()]
+    aruco = getattr(cv2, "QRCodeDetectorAruco", None)
+    if aruco is not None:
+        try:
+            detectors.append(aruco())
+        except Exception:
+            pass
+    for detector in detectors:
+        found = _decode_with(detector, img)
+        if found:
+            return found
     return []
 
 

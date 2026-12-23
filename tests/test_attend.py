@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from datetime import date
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -13,7 +13,7 @@ from idverify.attend import _score
 
 
 def _today_iso() -> str:
-    return date.today().isoformat()
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def test_attendance_log_round_trip(tmp_path):
@@ -68,8 +68,9 @@ def test_today_attendances_only_returns_today(tmp_path):
     store.log_attendance(today_entry)
 
     # row dated yesterday — should not appear in today's register
+    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
     yesterday_entry = AttendanceLog(
-        created_at=f"{date.fromordinal(date.today().toordinal() - 1).isoformat()}T23:59:59Z",
+        created_at=yesterday.strftime("%Y-%m-%dT23:59:59+00:00"),
         result="REJECTED",
         id_number="STD-102",
         full_name="Bob Jones",

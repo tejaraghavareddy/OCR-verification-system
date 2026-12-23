@@ -50,6 +50,11 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def today_iso() -> str:
+    """Today's date in UTC as ``YYYY-MM-DD``."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 def ensure_dir(path: "str | os.PathLike") -> Path:
     target = Path(path)
     target.mkdir(parents=True, exist_ok=True)

@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-import time
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 from typing import Optional
@@ -17,7 +16,7 @@ from typing import Optional
 import numpy as np
 
 from . import config
-from .util import ensure_dir, now_iso
+from .util import ensure_dir, now_iso, today_iso
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS persons (
@@ -326,7 +325,7 @@ class Store:
 
     def today_attendances(self) -> list[AttendanceLog]:
         """All attendance rows for today (UTC)."""
-        today = time.strftime("%Y-%m-%d")
+        today = today_iso()
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM attendances WHERE date(created_at) = ? ORDER BY id ASC",
@@ -355,7 +354,7 @@ class Store:
 
     def clear_today_attendances(self) -> int:
         """Remove today's attendance rows; returns how many were deleted."""
-        today = time.strftime("%Y-%m-%d")
+        today = today_iso()
         with self._lock:
             cursor = self._conn.execute(
                 "DELETE FROM attendances WHERE date(created_at) = ?", (today,)
